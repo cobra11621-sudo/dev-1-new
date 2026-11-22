@@ -787,21 +787,31 @@ class TransitTrackingService : Service() {
             val baseKtxBoardingCondition = TransitGpsRules.isKtxBoardingFix(
                 fix, projection.distanceMeters, now, departure, arrival
             )
-            if (!baseKtxBoardingCondition) {
-                ktxBoardingProbe = null
-                return
-            }
+            val inScheduledTravelWindow = departure != null && arrival != null && now >= departure && now < arrival
             val probe = ktxBoardingProbe?.takeIf { it.journeyId == progress.journeyId }
             val sustainedSpeed = probe != null && TransitGpsRules.confirmsKtxBoardingSpeed(probe, fix)
             val recordedPointConfirmation = TransitGpsRules.isNearInteriorKtxRecordedPoint(fix, leg.routePoints)
-            if (sustainedSpeed || recordedPointConfirmation) {
+            // The primary three-condition rule must board on its first
+            // qualifying fix. The two fallback signals remain OR alternatives
+            // for a GPS sample that misses one primary condition, but they are
+            // never valid outside the configured KTX travel-time window.
+            val fallbackConfirmation = inScheduledTravelWindow && (sustainedSpeed || recordedPointConfirmation)
+            if (baseKtxBoardingCondition || fallbackConfirmation) {
                 ktxBoardingProbe = null
                 if (repository.autoBoard(now) is com.cobra.dev1new.domain.TransitionResult.Applied) {
-                    val confirmation = if (recordedPointConfirmation) "기록 경로점 50m 이내" else "5초 이상 간격 속도 2회 확인"
-                    postEvent("KTX 탑승 확인", "출발~도착 예정 시각 사이 · KTX 경로 2km 이내 · 시속 20km 이상 · $confirmation · 자동 탑승 처리")
+                    val confirmation = when {
+                        baseKtxBoardingCondition -> "기본 조건 충족"
+                        recordedPointConfirmation -> "기록 경로점 50m 이내"
+                        else -> "5초 이상 간격 속도 2회 확인"
+                    }
+                    postEvent("KTX 탑승 확인", "$confirmation · 자동 탑승 처리")
                 }
-            } else if (probe == null || TransitGpsRules.shouldRestartKtxBoardingProbe(probe, fix)) {
+            } else if (inScheduledTravelWindow && fix.speedKmh >= 20f &&
+                (probe == null || TransitGpsRules.shouldRestartKtxBoardingProbe(probe, fix))
+            ) {
                 ktxBoardingProbe = KtxBoardingProbe(progress.journeyId, fix)
+            } else if (!inScheduledTravelWindow) {
+                ktxBoardingProbe = null
             }
             return
         }
@@ -922,12 +932,12 @@ class TransitTrackingService : Service() {
         // the two-station alert.  The persisted reducer markers still allow each threshold
         // to vibrate only once across Activity/service recreation.
         val remainingBeforeDestination = (stops.lastIndex - targetIndex).coerceAtLeast(0)
-        if (remainingBeforeDestination in 1..2 &&
+        if (remainingBeforeDestination == 1 &&
             repository.markSubwayPreArrivalAlert(2, now) is com.cobra.dev1new.domain.TransitionResult.Applied
         ) {
             postEvent("지하철 하차 2정거장 전", "${stops.last()}까지 2정거장 남았습니다", 12)
         }
-        if (remainingBeforeDestination == 1 &&
+        if (remainingBeforeDestination == 0 &&
             repository.markSubwayPreArrivalAlert(1, now) is com.cobra.dev1new.domain.TransitionResult.Applied
         ) {
             postEvent("지하철 하차 1정거장 전", "다음 역은 ${stops.last()}입니다", 11)

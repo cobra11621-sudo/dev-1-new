@@ -118,7 +118,7 @@ class RouteGeometryTest {
     }
 
     @Test
-    fun ktxBoardingNeedsTwoFastFixesOrAnInteriorRecordedPoint() {
+    fun ktxBoardingFallbackUsesTwoFastFixesOrAnInteriorRecordedPoint() {
         val first = GeoFix(36.0, 127.0, null, 21f, 10_000L)
         val probe = KtxBoardingProbe(JourneyId.COMMUTE, first)
         val route = listOf(GeoPoint(36.0, 127.0), GeoPoint(36.0, 127.01))
