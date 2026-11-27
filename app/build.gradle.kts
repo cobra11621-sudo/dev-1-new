@@ -1,8 +1,17 @@
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+val buildMoment = ZonedDateTime.now(ZoneId.of("Asia/Seoul"))
+val timestampVersionCode =
+    ((buildMoment.year - 2000) * 366 + buildMoment.dayOfYear) * 86_400 + buildMoment.toLocalTime().toSecondOfDay()
+val timestampVersionName = buildMoment.format(DateTimeFormatter.ofPattern("yyyy.MM.dd-HH:mm:ss"))
 
 android {
     namespace = "com.cobra.dev1new"
@@ -16,8 +25,8 @@ android {
         applicationId = "com.cobra.dev1new"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0-native"
+        versionCode = timestampVersionCode
+        versionName = timestampVersionName
     }
 
     signingConfigs {
