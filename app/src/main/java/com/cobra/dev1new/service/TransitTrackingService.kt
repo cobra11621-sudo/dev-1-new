@@ -907,7 +907,9 @@ class TransitTrackingService : Service() {
             val label = try {
                 val trains = subwayApi.upcoming(progress.journeyId, now)
                 if (trains.isEmpty()) "오늘 운행 종료 · 시간표 확인 필요"
-                else trains.joinToString("/") { it.label(now) }
+                else trains.mapIndexed { index, train ->
+                    if (index == 0) train.clockLabel() else train.label(now)
+                }.joinToString("/")
             } catch (_: Exception) {
                 "지하철 시간표 갱신 대기"
             }

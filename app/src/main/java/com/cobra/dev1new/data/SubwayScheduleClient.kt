@@ -23,16 +23,16 @@ data class UpcomingSubwayTrain(
     val departureAtEpochMillis: Long,
     val destinationLabel: String?
 ) {
+    fun clockLabel(): String = LocalDateTime.ofInstant(
+        java.time.Instant.ofEpochMilli(departureAtEpochMillis), ZoneId.systemDefault()
+    ).format(DateTimeFormatter.ofPattern("HH:mm", Locale.KOREA))
+
     fun label(nowEpochMillis: Long): String {
-        val departure = LocalDateTime.ofInstant(
-            java.time.Instant.ofEpochMilli(departureAtEpochMillis), ZoneId.systemDefault()
-        )
         val seconds = Duration.between(
             java.time.Instant.ofEpochMilli(nowEpochMillis),
             java.time.Instant.ofEpochMilli(departureAtEpochMillis)
         ).seconds.coerceAtLeast(0)
-        val hhmm = departure.format(DateTimeFormatter.ofPattern("HH:mm", Locale.KOREA))
-        return "$hhmm(${(seconds + 59) / 60}분)"
+        return "${clockLabel()}(${(seconds + 59) / 60}분)"
     }
 }
 
