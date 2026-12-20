@@ -76,6 +76,45 @@ class TravelRepository private constructor(context: Context) {
         mutableBoardingDiagnostic.value = diagnostic
     }
 
+    /** Appends one diagnostic event; failures never affect journey state. Keeps the newest 100. */
+    fun recordDiagnosticEvent(sessionId: String, type: String, atEpochMillis: Long, payload: JSONObject) {
+        synchronized(mutex) {
+            runCatching {
+                val db = database.writableDatabase
+                db.insert("diagnostic_event", null, ContentValues().apply {
+                    put("session_id", sessionId)
+                    put("event_type", type)
+                    put("event_at", atEpochMillis)
+                    put("payload_json", payload.toString())
+                })
+                db.execSQL(
+                    "DELETE FROM diagnostic_event WHERE id NOT IN (SELECT id FROM diagnostic_event ORDER BY id DESC LIMIT 100)"
+                )
+            }
+        }
+    }
+
+    /** Newest diagnostic events of [type] as pretty JSON text for sharing, or null when there are none. */
+    fun diagnosticEventsText(type: String, limit: Int = 20): String? = synchronized(mutex) {
+        val events = JSONArray()
+        runCatching {
+            database.readableDatabase.rawQuery(
+                "SELECT session_id, event_at, payload_json FROM diagnostic_event WHERE event_type = ? ORDER BY id DESC LIMIT ?",
+                arrayOf(type, limit.toString())
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    events.put(JSONObject().apply {
+                        put("session_id", cursor.getString(0))
+                        put("event_at", cursor.getLong(1))
+                        put("event_at_text", java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.KOREA).format(java.util.Date(cursor.getLong(1))))
+                        put("detail", JSONObject(cursor.getString(2)))
+                    })
+                }
+            }
+        }
+        if (events.length() == 0) null else events.toString(2)
+    }
+
     fun startInitialPlan(journeyId: JourneyId, nowEpochMillis: Long): TransitionResult =
         update { JourneyReducer.startInitialPlan(it, journeyId, nowEpochMillis) }
 

@@ -89,6 +89,7 @@ import androidx.core.content.FileProvider
 import com.cobra.dev1new.data.ApiKeyVault
 import com.cobra.dev1new.data.KtxTicketStore
 import com.cobra.dev1new.data.SubwayScheduleClient
+import com.cobra.dev1new.data.TravelRepository
 import com.cobra.dev1new.domain.ArrivalFormatter
 import com.cobra.dev1new.domain.BoardingDiagnostic
 import com.cobra.dev1new.domain.JourneyDefinition
@@ -212,7 +213,6 @@ class MainActivity : ComponentActivity() {
                 val snapshot by repository.state.collectAsState()
                 val recoveryStatus by repository.recoveryStatus.collectAsState()
                 val boardingDiagnostic by repository.boardingDiagnostic.collectAsState()
-                var ktxRecordStatus by remember { mutableStateOf(KtxRouteStore(this).status()) }
                 NativeCommuteApp(
                     snapshot = snapshot,
                     recoveryStatus = recoveryStatus,
@@ -228,19 +228,7 @@ class MainActivity : ComponentActivity() {
                     boardingDiagnostic = boardingDiagnostic,
                     onCheckBoardingConditions = ::requestBoardingConditions,
                     onDismissBoardingDiagnostic = { repository.setBoardingDiagnostic(null) },
-                    ktxRecordStatus = ktxRecordStatus,
-                    onStartKtxRecording = {
-                        requestKtxRouteRecording()
-                        ktxRecordStatus = KtxRouteStore(this).status()
-                    },
-                    onStopKtxRecording = {
-                        KtxRouteRecorderService.stop(this)
-                        ktxRecordStatus = KtxRouteStore(this).status()
-                    },
-                    onExportKtxRecording = {
-                        exportKtxRouteRecording()
-                        ktxRecordStatus = KtxRouteStore(this).status()
-                    },
+                    onExportBoardingLog = { exportBoardingLog() },
                     onSaveSettings = { commute, returning, apiKey ->
                         val keySaved = apiKey == null || runCatching {
                             apiKeyVault.save(apiKey)
@@ -381,6 +369,21 @@ class MainActivity : ComponentActivity() {
     private fun beginKtxRouteRecording() = runCatching { KtxRouteRecorderService.start(this) }
         .onFailure { Toast.makeText(this, "KTX 경로 기록을 시작하지 못했습니다.", Toast.LENGTH_LONG).show() }
 
+    private fun exportBoardingLog() {
+        val text = TravelRepository.get(this)
+            .diagnosticEventsText(TransitTrackingService.KTX_BOARDING_EVENT_TYPE)
+        if (text == null) {
+            Toast.makeText(this, "저장된 KTX 탑승 기록이 없습니다.", Toast.LENGTH_LONG).show()
+            return
+        }
+        startActivity(
+            Intent.createChooser(
+                Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text),
+                "KTX 탑승 기록 내보내기"
+            )
+        )
+    }
+
     private fun exportKtxRouteRecording() {
         val file = KtxRouteStore(this).status().file
         if (file == null) { Toast.makeText(this, "내보낼 KTX 경로 기록이 없습니다.", Toast.LENGTH_LONG).show(); return }
@@ -432,10 +435,7 @@ private fun NativeCommuteApp(
     onRecover: (JourneyId) -> Unit,
     onCheckBoardingConditions: (JourneyId) -> Unit,
     onDismissBoardingDiagnostic: () -> Unit,
-    ktxRecordStatus: KtxRouteRecordStatus,
-    onStartKtxRecording: () -> Unit,
-    onStopKtxRecording: () -> Unit,
-    onExportKtxRecording: () -> Unit,
+    onExportBoardingLog: () -> Unit,
     onSaveSettings: (KtxSchedule?, KtxSchedule?, String?) -> Boolean
 ) {
     // Initial choice only. Manual tab taps and horizontal swipes remain the
@@ -469,11 +469,8 @@ private fun NativeCommuteApp(
                         }
                     },
                     actions = {
-                        TextButton(onClick = if (ktxRecordStatus.recording) onStopKtxRecording else onStartKtxRecording) {
-                            Text(if (ktxRecordStatus.recording) "기록 종료" else "KTX 기록", fontWeight = FontWeight.SemiBold)
-                        }
-                        if (!ktxRecordStatus.recording && ktxRecordStatus.file != null) {
-                            TextButton(onClick = onExportKtxRecording) { Text("내보내기", fontWeight = FontWeight.SemiBold) }
+                        TextButton(onClick = onExportBoardingLog) {
+                            Text("탑승기록", fontWeight = FontWeight.SemiBold)
                         }
                         TextButton(onClick = { settingsOpen = true }) {
                             Text("설정", fontWeight = FontWeight.SemiBold)

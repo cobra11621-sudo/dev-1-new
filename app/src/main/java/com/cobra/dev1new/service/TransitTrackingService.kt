@@ -76,6 +76,10 @@ class TransitTrackingService : Service() {
     private var subwayFetchInFlight = false
     private var lastUsableKtxFixAt = 0L
     private var lastKtxSpeedSample: GeoFix? = null
+    private var ansimArrivalFirstFix: GeoFix? = null
+    private var lastKtxRawSpeedKmh = 0f
+    private var lastKtxSpeedDerived = false
+    private val recentKtxSamples = ArrayDeque<org.json.JSONObject>()
     private var ktxSpeedMeasurementReady = false
     private var ktxGpsRecoveryAnnouncementPending = false
     private var recoveryJourneyId: JourneyId? = null
@@ -300,6 +304,7 @@ class TransitTrackingService : Service() {
         ktxDestinationFixCount = 0
         lastUsableKtxFixAt = 0L
         lastKtxSpeedSample = null
+        ansimArrivalFirstFix = null
         ktxSpeedMeasurementReady = false
         if (!shouldTrack) {
             removeLocationUpdates()
@@ -673,6 +678,8 @@ class TransitTrackingService : Service() {
      */
     private fun ktxFixWithDerivedSpeed(fix: GeoFix): GeoFix {
         val previous = lastKtxSpeedSample
+        lastKtxRawSpeedKmh = fix.speedKmh
+        lastKtxSpeedDerived = false
         if (fix.speedKmh > 0f) {
             lastKtxSpeedSample = fix
             ktxSpeedMeasurementReady = true
@@ -683,19 +690,102 @@ class TransitTrackingService : Service() {
             ktxSpeedMeasurementReady = false
             return fix
         }
-        val elapsedMillis = fix.elapsedRealtimeMillis - previous.elapsedRealtimeMillis
-        val distanceMeters = RouteGeometry.distance(
-            previous.latitude, previous.longitude, fix.latitude, fix.longitude
-        )
-        if (elapsedMillis < KTX_DERIVED_SPEED_MIN_ELAPSED_MS ||
-            distanceMeters < KTX_DERIVED_SPEED_MIN_DISTANCE_METERS
-        ) {
+        if (fix.elapsedRealtimeMillis - previous.elapsedRealtimeMillis < KTX_DERIVED_SPEED_MIN_ELAPSED_MS) {
             ktxSpeedMeasurementReady = false
             return fix
         }
+        // Past the minimum interval the reference point always moves, so a stale
+        // sample never turns a later GPS jump into a fake speed.
         lastKtxSpeedSample = fix
-        ktxSpeedMeasurementReady = true
-        return fix.copy(speedKmh = (distanceMeters * 3_600_000.0 / elapsedMillis).toFloat())
+        val derived = TransitGpsRules.derivedKtxSpeedKmh(previous, fix)
+        ktxSpeedMeasurementReady = derived != null
+        lastKtxSpeedDerived = derived != null
+        return if (derived != null) fix.copy(speedKmh = derived) else fix
+    }
+
+    private fun recordKtxSample(fix: GeoFix, routeDistanceMeters: Double, now: Long) {
+        recentKtxSamples.addLast(org.json.JSONObject().apply {
+            put("at", now)
+            put("lat", fix.latitude)
+            put("lon", fix.longitude)
+            put("accuracy_m", fix.accuracyMeters?.toDouble() ?: org.json.JSONObject.NULL)
+            put("speed_kmh_used", fix.speedKmh.toDouble())
+            put("speed_kmh_raw", lastKtxRawSpeedKmh.toDouble())
+            put("speed_derived", lastKtxSpeedDerived)
+            put("route_distance_m", routeDistanceMeters)
+        })
+        while (recentKtxSamples.size > KTX_DIAGNOSTIC_SAMPLE_COUNT) recentKtxSamples.removeFirst()
+    }
+
+    /** Stores why and from which GPS values KTX was boarded, for later review (settings > 내보내기). */
+    private fun recordKtxBoardingEvent(
+        journeyId: JourneyId, confirmation: String, fix: GeoFix, routeDistanceMeters: Double, now: Long,
+        departure: Long?, arrival: Long?, base: Boolean, baseConfirmed: Boolean,
+        sustainedSpeed: Boolean, recordedPoint: Boolean, fallback: Boolean
+    ) {
+        val payload = org.json.JSONObject().apply {
+            put("journey", journeyId.name)
+            put("confirmation", confirmation)
+            put("departure_at", departure ?: org.json.JSONObject.NULL)
+            put("arrival_at", arrival ?: org.json.JSONObject.NULL)
+            put("seconds_after_departure", departure?.let { (now - it) / 1000.0 } ?: org.json.JSONObject.NULL)
+            put("route_distance_m", routeDistanceMeters)
+            put("base_condition", base)
+            put("base_confirmed", baseConfirmed)
+            put("sustained_speed", sustainedSpeed)
+            put("recorded_point", recordedPoint)
+            put("fallback", fallback)
+            put("speed_kmh_used", fix.speedKmh.toDouble())
+            put("speed_kmh_raw", lastKtxRawSpeedKmh.toDouble())
+            put("speed_derived", lastKtxSpeedDerived)
+            put("accuracy_m", fix.accuracyMeters?.toDouble() ?: org.json.JSONObject.NULL)
+            put("lat", fix.latitude)
+            put("lon", fix.longitude)
+            put("recent_samples", org.json.JSONArray(recentKtxSamples.toList()))
+        }
+        recentKtxSamples.clear()
+        repository.recordDiagnosticEvent(journeyId.name, KTX_BOARDING_EVENT_TYPE, now, payload)
+    }
+
+    /**
+     * The user skipped the planned first return bus and walked to 안심역.
+     * Two accurate fixes at the station exit (5s+ apart) before the KTX leaves
+     * switch to the planned subway, like the manual "현재 위치로 경로 복구".
+     */
+    private fun recoverReturnToSubwayAtAnsim(
+        snapshot: TravelSnapshot,
+        progress: com.cobra.dev1new.domain.LegProgress,
+        leg: com.cobra.dev1new.domain.TransportLeg,
+        fix: GeoFix,
+        now: Long
+    ): Boolean {
+        if (progress.journeyId != JourneyId.RETURN || leg.id != "return_donggu4") return false
+        val route = RouteCatalog.journey(JourneyId.RETURN)
+        val subwayIndex = route.legs.indexOfFirst { it.id == "return_subway" }
+        val ansimExit = RouteCatalog.subwayBoardingPoint(JourneyId.RETURN)
+        val departure = snapshot.ktxSchedules[JourneyId.RETURN]?.let {
+            KtxScheduleResolver.departureEpochMillis(it, progress.plannedAtEpochMillis ?: now)
+        }
+        if (subwayIndex < 0 || ansimExit == null ||
+            !TransitGpsRules.isKtxPreDepartureRecovery(now, departure) ||
+            !TransitGpsRules.isReturnAnsimArrivalFix(fix, ansimExit)
+        ) {
+            ansimArrivalFirstFix = null
+            return false
+        }
+        val first = ansimArrivalFirstFix
+        if (first == null) {
+            ansimArrivalFirstFix = fix
+            return false
+        }
+        if (!TransitGpsRules.confirmsReturnAnsimArrival(first, fix)) return false
+        ansimArrivalFirstFix = null
+        if (repository.recoverAt(JourneyId.RETURN, subwayIndex, LegPhase.PLANNED, 0, now)
+            !is com.cobra.dev1new.domain.TransitionResult.Applied
+        ) return false
+        postEvent("안심역 도착", "동구4번 대신 지하철 탑승예정으로 전환했습니다")
+        reconcileLocationSubscription(repository.snapshot())
+        return true
     }
 
     private fun handleBusFix(
@@ -707,6 +797,7 @@ class TransitTrackingService : Service() {
         now: Long
     ) {
         if (progress.phase == LegPhase.PLANNED) {
+            if (recoverReturnToSubwayAtAnsim(snapshot, progress, leg, fix, now)) return
             val probe = busProbe
             if (probe == null) {
                 if (TransitGpsRules.canStartBusProbe(fix, projection)) {
@@ -777,6 +868,7 @@ class TransitTrackingService : Service() {
         now: Long
     ) {
         if (progress.phase == LegPhase.PLANNED) {
+            recordKtxSample(fix, projection.distanceMeters, now)
             val schedule = snapshot.ktxSchedules[progress.journeyId]
             val departure = schedule?.let { configuredSchedule ->
                 KtxScheduleResolver.departureEpochMillis(configuredSchedule, progress.plannedAtEpochMillis ?: now)
@@ -790,20 +882,28 @@ class TransitTrackingService : Service() {
             val inScheduledTravelWindow = departure != null && arrival != null && now >= departure && now < arrival
             val probe = ktxBoardingProbe?.takeIf { it.journeyId == progress.journeyId }
             val sustainedSpeed = probe != null && TransitGpsRules.confirmsKtxBoardingSpeed(probe, fix)
+            // Just after departure one qualifying fix may still be a platform
+            // artefact: require the second fix 5-20s later.
+            val baseConfirmed = baseKtxBoardingCondition &&
+                (!TransitGpsRules.requiresKtxBoardingConfirmation(now, departure) || sustainedSpeed)
             val recordedPointConfirmation = TransitGpsRules.isNearInteriorKtxRecordedPoint(fix, leg.routePoints)
             // The primary three-condition rule must board on its first
             // qualifying fix. The two fallback signals remain OR alternatives
             // for a GPS sample that misses one primary condition, but they are
             // never valid outside the configured KTX travel-time window.
             val fallbackConfirmation = inScheduledTravelWindow && (sustainedSpeed || recordedPointConfirmation)
-            if (baseKtxBoardingCondition || fallbackConfirmation) {
+            if (baseConfirmed || fallbackConfirmation) {
                 ktxBoardingProbe = null
                 if (repository.autoBoard(now) is com.cobra.dev1new.domain.TransitionResult.Applied) {
                     val confirmation = when {
-                        baseKtxBoardingCondition -> "기본 조건 충족"
+                        baseConfirmed -> "기본 조건 충족"
                         recordedPointConfirmation -> "기록 경로점 50m 이내"
                         else -> "5초 이상 간격 속도 2회 확인"
                     }
+                    recordKtxBoardingEvent(
+                        progress.journeyId, confirmation, fix, projection.distanceMeters, now, departure, arrival,
+                        baseKtxBoardingCondition, baseConfirmed, sustainedSpeed, recordedPointConfirmation, fallbackConfirmation
+                    )
                     postEvent("KTX 탑승 확인", "$confirmation · 자동 탑승 처리")
                 }
             } else if (inScheduledTravelWindow && fix.speedKmh >= 20f &&
@@ -816,6 +916,7 @@ class TransitTrackingService : Service() {
             return
         }
         ktxBoardingProbe = null
+        recentKtxSamples.clear()
         if (progress.phase != LegPhase.ONBOARD) return
         val schedule = snapshot.ktxSchedules[progress.journeyId] ?: return
         val departure = KtxScheduleResolver.departureEpochMillis(schedule, progress.plannedAtEpochMillis ?: now)
@@ -1040,9 +1141,10 @@ class TransitTrackingService : Service() {
         private const val BUS_MAX_ACCURACY_METERS = 80.0f
         private const val BUS_ROUTE_CORRIDOR_METERS = 250.0
         private const val KTX_MAX_ACCURACY_METERS = 250.0f
+        private const val KTX_DIAGNOSTIC_SAMPLE_COUNT = 12
+        const val KTX_BOARDING_EVENT_TYPE = "KTX_AUTO_BOARD"
         private const val KTX_ROUTE_CORRIDOR_METERS = 5_000.0
         private const val KTX_DERIVED_SPEED_MIN_ELAPSED_MS = 5_000L
-        private const val KTX_DERIVED_SPEED_MIN_DISTANCE_METERS = 50.0
         private const val RECOVERY_MAX_ACCURACY_METERS = 100.0f
         private const val SUBWAY_RECOVERY_RADIUS_METERS = 50.0
         private const val BUS_BOARDING_RECOVERY_RADIUS_METERS = 500.0

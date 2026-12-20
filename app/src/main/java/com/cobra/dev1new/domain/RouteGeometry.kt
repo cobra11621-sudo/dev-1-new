@@ -210,6 +210,35 @@ object TransitGpsRules {
             fix.speedKmh >= KTX_BOARDING_MIN_SPEED_KMH
     }
 
+    /**
+     * Speed inferred from two positions is only trustworthy when both fixes are
+     * accurate and a normal location interval apart. Indoor/platform drift of
+     * 50m would otherwise look like a 36km/h train.
+     */
+    fun derivedKtxSpeedKmh(previous: GeoFix, fix: GeoFix): Float? {
+        val prevAccuracy = previous.accuracyMeters ?: return null
+        val accuracy = fix.accuracyMeters ?: return null
+        if (prevAccuracy > KTX_DERIVED_SPEED_MAX_ACCURACY_METERS ||
+            accuracy > KTX_DERIVED_SPEED_MAX_ACCURACY_METERS
+        ) return null
+        val elapsed = fix.elapsedRealtimeMillis - previous.elapsedRealtimeMillis
+        if (elapsed !in KTX_BOARDING_CONFIRM_MIN_MILLIS..KTX_BOARDING_CONFIRM_MAX_MILLIS) return null
+        val distance = RouteGeometry.distance(
+            previous.latitude, previous.longitude, fix.latitude, fix.longitude
+        )
+        if (distance < KTX_DERIVED_SPEED_MIN_DISTANCE_METERS) return null
+        return (distance * 3_600_000.0 / elapsed).toFloat()
+    }
+
+    /**
+     * Right after the scheduled departure the traveller may still be on the
+     * platform, so the primary conditions must be seen twice in a row
+     * (5-20s apart) instead of once.
+     */
+    fun requiresKtxBoardingConfirmation(nowEpochMillis: Long, departureEpochMillis: Long?): Boolean =
+        departureEpochMillis != null &&
+            nowEpochMillis < departureEpochMillis + KTX_BOARDING_EARLY_WINDOW_MILLIS
+
     fun shouldRestartKtxBoardingProbe(probe: KtxBoardingProbe, fix: GeoFix): Boolean =
         fix.elapsedRealtimeMillis - probe.firstFix.elapsedRealtimeMillis > KTX_BOARDING_CONFIRM_MAX_MILLIS
 
@@ -242,6 +271,21 @@ object TransitGpsRules {
     }
 
     /** A planned KTX recovery is never allowed at or after KTX departure. */
+    /**
+     * Walking from the workplace to 안심역 while the first bus is still only
+     * planned: an accurate fix at the station exit counts as arrival.
+     */
+    fun isReturnAnsimArrivalFix(fix: GeoFix, ansimExit: GeoPoint): Boolean {
+        val accuracy = fix.accuracyMeters ?: return false
+        return accuracy <= ANSIM_ARRIVAL_MAX_ACCURACY_METERS &&
+            RouteGeometry.distance(fix.latitude, fix.longitude, ansimExit.latitude, ansimExit.longitude) <=
+            ANSIM_ARRIVAL_RADIUS_METERS
+    }
+
+    /** The second qualifying fix must be a normal location interval after the first. */
+    fun confirmsReturnAnsimArrival(first: GeoFix, second: GeoFix): Boolean =
+        second.elapsedRealtimeMillis - first.elapsedRealtimeMillis >= ANSIM_ARRIVAL_CONFIRM_MIN_MILLIS
+
     fun isKtxPreDepartureRecovery(
         nowEpochMillis: Long,
         departureEpochMillis: Long?
@@ -271,9 +315,15 @@ object TransitGpsRules {
         else -> false
     }
 
+    private const val ANSIM_ARRIVAL_MAX_ACCURACY_METERS = 50.0f
+    private const val ANSIM_ARRIVAL_RADIUS_METERS = 50.0
+    private const val ANSIM_ARRIVAL_CONFIRM_MIN_MILLIS = 5_000L
     private const val KTX_BOARDING_ROUTE_RADIUS_METERS = 2_000.0
     private const val KTX_BOARDING_MIN_SPEED_KMH = 20.0f
     private const val KTX_BOARDING_CONFIRM_MIN_MILLIS = 5_000L
     private const val KTX_BOARDING_CONFIRM_MAX_MILLIS = 20_000L
     private const val KTX_RECORDED_POINT_RADIUS_METERS = 50.0
+    private const val KTX_DERIVED_SPEED_MAX_ACCURACY_METERS = 50.0f
+    private const val KTX_DERIVED_SPEED_MIN_DISTANCE_METERS = 50.0
+    private const val KTX_BOARDING_EARLY_WINDOW_MILLIS = 3 * 60_000L
 }

@@ -1,6 +1,7 @@
 package com.cobra.dev1new.domain
 
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -115,6 +116,46 @@ class RouteGeometryTest {
         assertFalse(TransitGpsRules.isKtxBoardingFix(fix, 100.0, arrival, departure, arrival))
         assertFalse(TransitGpsRules.isKtxBoardingFix(fix.copy(speedKmh = 19f), 100.0, departure, departure, arrival))
         assertFalse(TransitGpsRules.isKtxBoardingFix(fix, 2_001.0, departure, departure, arrival))
+    }
+
+    @Test
+    fun derivedKtxSpeedIgnoresPlatformDriftAndStaleSamples() {
+        val prev = GeoFix(36.0, 127.0, 20f, 0f, 100_000L)
+        // 60m in 5s = 43km/h from accurate fixes is accepted.
+        val moved = prev.copy(latitude = 36.00054, elapsedRealtimeMillis = 105_000L)
+        assertTrue(TransitGpsRules.derivedKtxSpeedKmh(prev, moved)!! >= 20f)
+        // Same jump with poor accuracy or missing accuracy is platform drift.
+        assertNull(TransitGpsRules.derivedKtxSpeedKmh(prev, moved.copy(accuracyMeters = 80f)))
+        assertNull(TransitGpsRules.derivedKtxSpeedKmh(prev.copy(accuracyMeters = null), moved))
+        assertNull(TransitGpsRules.derivedKtxSpeedKmh(prev, moved.copy(accuracyMeters = null)))
+        // Too close in time or too stale.
+        assertNull(TransitGpsRules.derivedKtxSpeedKmh(prev, moved.copy(elapsedRealtimeMillis = 104_999L)))
+        assertNull(TransitGpsRules.derivedKtxSpeedKmh(prev, moved.copy(elapsedRealtimeMillis = 120_001L)))
+        // Under 50m is not movement.
+        assertNull(TransitGpsRules.derivedKtxSpeedKmh(prev, moved.copy(latitude = 36.0003)))
+    }
+
+    @Test
+    fun returnAnsimArrivalNeedsTwoAccurateFixesAtTheExit() {
+        val exit = GeoPoint(35.8724067, 128.7335650)
+        val at = GeoFix(exit.latitude, exit.longitude, 30f, 0f, 10_000L)
+        assertTrue(TransitGpsRules.isReturnAnsimArrivalFix(at, exit))
+        assertTrue(TransitGpsRules.isReturnAnsimArrivalFix(at.copy(accuracyMeters = 50f), exit))
+        assertFalse(TransitGpsRules.isReturnAnsimArrivalFix(at.copy(accuracyMeters = 51f), exit))
+        assertFalse(TransitGpsRules.isReturnAnsimArrivalFix(at.copy(accuracyMeters = null), exit))
+        // about 100m away
+        assertFalse(TransitGpsRules.isReturnAnsimArrivalFix(at.copy(latitude = exit.latitude + 0.0009), exit))
+        assertFalse(TransitGpsRules.confirmsReturnAnsimArrival(at, at.copy(elapsedRealtimeMillis = 14_999L)))
+        assertTrue(TransitGpsRules.confirmsReturnAnsimArrival(at, at.copy(elapsedRealtimeMillis = 15_000L)))
+    }
+
+    @Test
+    fun ktxBoardingNeedsTwoFixesOnlyRightAfterDeparture() {
+        val departure = 1_000_000L
+        assertTrue(TransitGpsRules.requiresKtxBoardingConfirmation(departure, departure))
+        assertTrue(TransitGpsRules.requiresKtxBoardingConfirmation(departure + 179_999L, departure))
+        assertFalse(TransitGpsRules.requiresKtxBoardingConfirmation(departure + 180_000L, departure))
+        assertFalse(TransitGpsRules.requiresKtxBoardingConfirmation(departure, null))
     }
 
     @Test
