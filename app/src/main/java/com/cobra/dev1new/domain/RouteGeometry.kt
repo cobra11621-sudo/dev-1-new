@@ -207,7 +207,12 @@ object TransitGpsRules {
         val elapsed = fix.elapsedRealtimeMillis - probe.firstFix.elapsedRealtimeMillis
         return elapsed in KTX_BOARDING_CONFIRM_MIN_MILLIS..KTX_BOARDING_CONFIRM_MAX_MILLIS &&
             probe.firstFix.speedKmh >= KTX_BOARDING_MIN_SPEED_KMH &&
-            fix.speedKmh >= KTX_BOARDING_MIN_SPEED_KMH
+            fix.speedKmh >= KTX_BOARDING_MIN_SPEED_KMH &&
+            // A waiting passenger's jittering GPS stays in place; a departing
+            // train has clearly moved between the two confirmations.
+            RouteGeometry.distance(
+                probe.firstFix.latitude, probe.firstFix.longitude, fix.latitude, fix.longitude
+            ) >= KTX_BOARDING_CONFIRM_MIN_DISTANCE_METERS
     }
 
     /**
@@ -226,8 +231,16 @@ object TransitGpsRules {
         val distance = RouteGeometry.distance(
             previous.latitude, previous.longitude, fix.latitude, fix.longitude
         )
-        if (distance < KTX_DERIVED_SPEED_MIN_DISTANCE_METERS) return null
-        return (distance * 3_600_000.0 / elapsed).toFloat()
+        // Platform GPS jitter reached ~55m between fixes that both reported
+        // 13-30m accuracy, so the movement must clearly exceed the combined
+        // accuracy before it can count as motion.
+        if (distance < maxOf(
+                KTX_DERIVED_SPEED_MIN_DISTANCE_METERS,
+                KTX_DERIVED_SPEED_ACCURACY_FACTOR * (prevAccuracy + accuracy)
+            )
+        ) return null
+        // metres per millisecond -> km/h
+        return (distance * 3_600.0 / elapsed).toFloat()
     }
 
     /**
@@ -325,5 +338,7 @@ object TransitGpsRules {
     private const val KTX_RECORDED_POINT_RADIUS_METERS = 50.0
     private const val KTX_DERIVED_SPEED_MAX_ACCURACY_METERS = 50.0f
     private const val KTX_DERIVED_SPEED_MIN_DISTANCE_METERS = 50.0
+    private const val KTX_DERIVED_SPEED_ACCURACY_FACTOR = 3.0
+    private const val KTX_BOARDING_CONFIRM_MIN_DISTANCE_METERS = 100.0
     private const val KTX_BOARDING_EARLY_WINDOW_MILLIS = 3 * 60_000L
 }

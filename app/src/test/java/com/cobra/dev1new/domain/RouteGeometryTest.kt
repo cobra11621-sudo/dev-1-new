@@ -120,10 +120,10 @@ class RouteGeometryTest {
 
     @Test
     fun derivedKtxSpeedIgnoresPlatformDriftAndStaleSamples() {
-        val prev = GeoFix(36.0, 127.0, 20f, 0f, 100_000L)
-        // 60m in 5s = 43km/h from accurate fixes is accepted.
+        val prev = GeoFix(36.0, 127.0, 5f, 0f, 100_000L)
+        // 60m in 5s = 43km/h from accurate fixes is accepted (real km/h).
         val moved = prev.copy(latitude = 36.00054, elapsedRealtimeMillis = 105_000L)
-        assertTrue(TransitGpsRules.derivedKtxSpeedKmh(prev, moved)!! >= 20f)
+        assertEquals(43.3f, TransitGpsRules.derivedKtxSpeedKmh(prev, moved)!!, 1.0f)
         // Same jump with poor accuracy or missing accuracy is platform drift.
         assertNull(TransitGpsRules.derivedKtxSpeedKmh(prev, moved.copy(accuracyMeters = 80f)))
         assertNull(TransitGpsRules.derivedKtxSpeedKmh(prev.copy(accuracyMeters = null), moved))
@@ -131,6 +131,10 @@ class RouteGeometryTest {
         // Too close in time or too stale.
         assertNull(TransitGpsRules.derivedKtxSpeedKmh(prev, moved.copy(elapsedRealtimeMillis = 104_999L)))
         assertNull(TransitGpsRules.derivedKtxSpeedKmh(prev, moved.copy(elapsedRealtimeMillis = 120_001L)))
+        // 2026-12-21 platform jitter: ~53m between fixes reporting 13m/15m accuracy.
+        val jitterPrev = GeoFix(36.3324771, 127.4351801, 13.2f, 0f, 286_575L)
+        val jitter = GeoFix(36.33282012, 127.43476555, 15.1f, 0f, 292_888L)
+        assertNull(TransitGpsRules.derivedKtxSpeedKmh(jitterPrev, jitter))
         // Under 50m is not movement.
         assertNull(TransitGpsRules.derivedKtxSpeedKmh(prev, moved.copy(latitude = 36.0003)))
     }
@@ -162,11 +166,15 @@ class RouteGeometryTest {
     fun ktxBoardingFallbackUsesTwoFastFixesOrAnInteriorRecordedPoint() {
         val first = GeoFix(36.0, 127.0, null, 21f, 10_000L)
         val probe = KtxBoardingProbe(JourneyId.COMMUTE, first)
+        val moved = first.copy(longitude = 127.0013)
         val route = listOf(GeoPoint(36.0, 127.0), GeoPoint(36.0, 127.01))
 
-        assertFalse(TransitGpsRules.confirmsKtxBoardingSpeed(probe, first.copy(elapsedRealtimeMillis = 14_999L)))
-        assertTrue(TransitGpsRules.confirmsKtxBoardingSpeed(probe, first.copy(elapsedRealtimeMillis = 15_000L)))
-        assertFalse(TransitGpsRules.confirmsKtxBoardingSpeed(probe, first.copy(speedKmh = 19f, elapsedRealtimeMillis = 15_000L)))
+        assertFalse(TransitGpsRules.confirmsKtxBoardingSpeed(probe, moved.copy(elapsedRealtimeMillis = 14_999L)))
+        assertTrue(TransitGpsRules.confirmsKtxBoardingSpeed(probe, moved.copy(elapsedRealtimeMillis = 15_000L)))
+        assertFalse(TransitGpsRules.confirmsKtxBoardingSpeed(probe, moved.copy(speedKmh = 19f, elapsedRealtimeMillis = 15_000L)))
+        // Standing still (jitter only) never confirms, however fast the readings look.
+        assertFalse(TransitGpsRules.confirmsKtxBoardingSpeed(probe, first.copy(elapsedRealtimeMillis = 15_000L)))
+        assertFalse(TransitGpsRules.confirmsKtxBoardingSpeed(probe, first.copy(longitude = 127.0005, elapsedRealtimeMillis = 15_000L)))
         assertTrue(TransitGpsRules.shouldRestartKtxBoardingProbe(probe, first.copy(elapsedRealtimeMillis = 30_001L)))
 
         assertFalse(TransitGpsRules.isNearInteriorKtxRecordedPoint(first, route))
