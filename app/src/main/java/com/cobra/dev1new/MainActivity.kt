@@ -235,8 +235,14 @@ class MainActivity : ComponentActivity() {
                             apiKeyVault.isConfigured() == apiKey.isNotBlank()
                         }.getOrDefault(false)
                         if (keySaved) {
-                            commute?.let { repository.saveKtxSchedule(JourneyId.COMMUTE, it, System.currentTimeMillis()) }
-                            returning?.let { repository.saveKtxSchedule(JourneyId.RETURN, it, System.currentTimeMillis()) }
+                            commute?.let {
+                                KtxTicketStore.saveManualEdit(this@MainActivity, JourneyId.COMMUTE, it)
+                                repository.saveKtxSchedule(JourneyId.COMMUTE, it, System.currentTimeMillis())
+                            }
+                            returning?.let {
+                                KtxTicketStore.saveManualEdit(this@MainActivity, JourneyId.RETURN, it)
+                                repository.saveKtxSchedule(JourneyId.RETURN, it, System.currentTimeMillis())
+                            }
                         }
                         keySaved
                     }
